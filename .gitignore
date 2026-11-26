@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.ruff_cache/
+.DS_Store
+*.pyc
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+.env
+.env.*
+models/face_landmarker.task
+FaceGate.app/
