@@ -16,7 +16,8 @@ jobs:
           python-version: "3.12"
           architecture: x64
           cache: pip
-      - run: python -m pip install --only-binary=:all: -r requirements.txt
+      - run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
       - run: python -m facegate.assets
       - run: python -m unittest discover -s tests -v
       - name: Load camera backend and recognition models
