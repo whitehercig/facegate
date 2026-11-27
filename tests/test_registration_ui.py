@@ -96,6 +96,27 @@ class RegistrationWindowTests(unittest.TestCase):
         self.assertFalse(self.store.profiles())
         self.assertEqual(window.primary.text(), "Зарегистрировать лицо")
 
+    def test_guest_can_register_from_start_screen_with_existing_local_profiles(self):
+        self.store.enroll("Первый", self.samples)
+        window = self.open_window()
+        self.assertFalse(window.register_button.isHidden())
+        self.assertFalse(window.manage_action.isEnabled())
+        with patch("facegate.ui.enter_name", return_value="Гость") as name:
+            window.register_button.click()
+            self.begin(window)
+            self.assertTrue(window.attempt.enrolling)
+            self.assertTrue(window.register_button.isHidden())
+            window.finish(window.attempt.deny("Лицо потеряно"))
+            window.primary.click()
+            self.begin(window)
+            name.assert_called_once()
+            self.assertEqual(window.enrollment_name, "Гость")
+            window.finish(Feedback("Готово", outcome="enrolled", samples=self.samples))
+        self.assertFalse(window.lease_until)
+        self.assertEqual([p.name for p in self.store.profiles()], ["Первый", "Гость"])
+        self.assertEqual(window.primary.text(), "Начать проверку")
+        self.assertFalse(window.register_button.isHidden())
+
     def test_member_and_expired_owner_session_cannot_manage_profiles(self):
         self.store.enroll("Первый", self.samples)
         self.store.enroll("Второй", self.samples)

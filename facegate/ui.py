@@ -324,6 +324,9 @@ class Window(QMainWindow):
         self.primary.clicked.connect(self.start)
         self.primary.setMinimumHeight(46)
         info.addWidget(self.primary)
+        self.register_button = QPushButton("Зарегистрировать лицо", objectName="secondary")
+        self.register_button.clicked.connect(self.request_enrollment)
+        info.addWidget(self.register_button)
         self.secondary = QPushButton("Отмена", objectName="secondary")
         self.secondary.setMinimumHeight(40)
         self.secondary.clicked.connect(self.cancel)
@@ -375,8 +378,10 @@ class Window(QMainWindow):
         self.enrollment_name = None
         empty = not self.profiles
         self.stage.setCurrentWidget(self.preview)
-        self.manage_action.setEnabled(self.ready and empty)
+        self.manage_action.setEnabled(False)
         self.manage_button.hide()
+        self.register_button.setVisible(not empty)
+        self.register_button.setEnabled(self.ready)
         self.mode.setText("Регистрация" if empty else "Вход по лицу")
         self.status.setStyleSheet("")
         self.status.setText("НЕТ ПРОФИЛЕЙ" if empty else "ЗАЩИЩЁННЫЙ РАЗДЕЛ ЗАКРЫТ")
@@ -388,7 +393,7 @@ class Window(QMainWindow):
         if not feedback:
             feedback = Feedback(
                 "Настройте доступ" if empty else "Подтвердите личность",
-                "Введите имя и выполните команды перед камерой. Первый профиль сможет управлять доступом."
+                "Введите имя и выполните команды перед камерой."
                 if empty
                 else "Приложение проверит живость и найдёт ваш профиль.",
             )
@@ -406,7 +411,7 @@ class Window(QMainWindow):
             self.request_camera()
             return
         if not self.profiles:
-            self.request_profiles()
+            self.request_enrollment()
             return
         if self.store.wait_seconds() > 0:
             return
@@ -416,32 +421,44 @@ class Window(QMainWindow):
         self.starting = True
         self.manage_action.setEnabled(False)
         self.primary.setEnabled(False)
+        self.register_button.hide()
         self.secondary.hide()
         self.camera.request_permission(self.camera_reply.emit)
 
-    def request_profiles(self):
-        if not self.ready or self.starting or self.attempt or self.enrollment_name is not None:
+    def request_enrollment(self):
+        if not self.ready or self.starting or self.attempt or self.lease_until or self.enrollment_name:
             return
-        if self.profiles:
-            if self.signed_in_id != self.profiles[0].id or monotonic() >= self.lease_until:
-                return
-            self.lock_access()
         self.starting = True
-        self.manage_action.setEnabled(False)
-        self.primary.setEnabled(False)
         try:
-            if self.profiles:
-                manager = ProfilesDialog(self, self.store)
-                manager.exec()
-                name = manager.enrollment_name
-                manager.deleteLater()
-                self.profiles = self.store.profiles()
-            else:
-                name = enter_name(self, self.store)
+            name = enter_name(self, self.store)
         except (sqlite3.DatabaseError, ValueError):
             self.starting = False
             self.store_error()
             return
+        self.enroll_with_name(name)
+
+    def request_profiles(self):
+        if not self.ready or self.starting or self.attempt or self.enrollment_name is not None:
+            return
+        if not self.profiles or self.signed_in_id != self.profiles[0].id or monotonic() >= self.lease_until:
+            return
+        self.lock_access()
+        self.starting = True
+        self.manage_action.setEnabled(False)
+        self.primary.setEnabled(False)
+        try:
+            manager = ProfilesDialog(self, self.store)
+            manager.exec()
+            name = manager.enrollment_name
+            manager.deleteLater()
+            self.profiles = self.store.profiles()
+        except (sqlite3.DatabaseError, ValueError):
+            self.starting = False
+            self.store_error()
+            return
+        self.enroll_with_name(name)
+
+    def enroll_with_name(self, name):
         if name:
             self.enrollment_name = name
             self.mode.setText(f"Регистрация · {name}")
