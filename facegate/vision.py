@@ -39,14 +39,19 @@ class Vision:
     def __init__(self, models: Path):
         verify(models)
         cv2.setNumThreads(2)
+
+        # Python's file API handles Unicode paths on Windows.
+        def model_bytes(filename):
+            return np.frombuffer((models / filename).read_bytes(), dtype=np.uint8)
+
         self.detector = cv2.FaceDetectorYN.create(
-            str(models / "yunet.onnx"), "", (640, 480), 0.70, 0.3, 2500
+            "onnx", model_bytes("yunet.onnx"), [], (640, 480), 0.70, 0.3, 2500
         )
-        self.recognizer = cv2.FaceRecognizerSF.create(str(models / "sface.onnx"), "")
+        self.recognizer = cv2.FaceRecognizerSF.create("onnx", model_bytes("sface.onnx"), [])
         self.landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(
             mp.tasks.vision.FaceLandmarkerOptions(
                 base_options=mp.tasks.BaseOptions(
-                    model_asset_path=str(models / "face_landmarker.task")
+                    model_asset_buffer=(models / "face_landmarker.task").read_bytes()
                 ),
                 output_face_blendshapes=True,
                 output_facial_transformation_matrixes=True,
@@ -56,10 +61,10 @@ class Vision:
             )
         )
         self.pad_detector = cv2.dnn.readNetFromCaffe(
-            str(models / "deploy.prototxt"), str(models / "Widerface-RetinaFace.caffemodel")
+            model_bytes("deploy.prototxt"), model_bytes("Widerface-RetinaFace.caffemodel")
         )
         self.pad_models = [
-            (cv2.dnn.readNetFromONNX(str(models / filename)), scale)
+            (cv2.dnn.readNetFromONNX(model_bytes(filename)), scale)
             for filename, scale in (("minifas_v2.onnx", 2.7), ("minifas_v1se.onnx", 4.0))
         ]
         self.previous_frame = None

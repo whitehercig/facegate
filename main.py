@@ -5,8 +5,10 @@ import os
 import sqlite3
 from pathlib import Path
 
+from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from facegate.camera import create_camera
 from facegate.store import ProfileStore
 from facegate.ui import Window
 
@@ -17,10 +19,13 @@ def main():
     app = QApplication([])
     app.setApplicationName("FaceGate")
     app.setQuitOnLastWindowClosed(True)
-    directory = Path.home() / "Library" / "Application Support" / "FaceGate"
     try:
+        camera = create_camera()
+        directory = Path(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+        )
         store = ProfileStore(directory)
-        window = Window(store, Path(__file__).resolve().parent / "models")
+        window = Window(store, Path(__file__).resolve().parent / "models", camera)
         window.show()
     except (RuntimeError, ValueError, OSError, sqlite3.DatabaseError) as error:
         QMessageBox.critical(None, "FaceGate", str(error))

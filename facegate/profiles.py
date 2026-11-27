@@ -1,4 +1,4 @@
-"""Profile management shown after device-owner authentication."""
+"""Dialogs for naming and managing local profiles."""
 
 import logging
 import sqlite3
@@ -141,10 +141,15 @@ class ProfilesDialog(QDialog):
         profile = self.selected()
         if profile is None:
             return
+        deleting_owner = self.list.currentRow() == 0
+        message = f"Пользователь «{profile.name}» потеряет доступ."
+        if deleting_owner and self.list.count() > 1:
+            successor = self.list.item(1).data(Qt.ItemDataRole.UserRole)
+            message += f" Управление профилями перейдёт к «{successor.name}»."
         confirmation = QMessageBox(
             QMessageBox.Icon.Question,
             "Удалить профиль?",
-            f"Пользователь «{profile.name}» потеряет доступ.",
+            message,
             QMessageBox.StandardButton.NoButton,
             self,
         )
@@ -157,7 +162,10 @@ class ProfilesDialog(QDialog):
         if confirmation.clickedButton() == delete_button:
             try:
                 self.store.erase(profile.id)
-                self.refresh()
+                if deleting_owner:
+                    self.accept()
+                else:
+                    self.refresh()
             except (sqlite3.DatabaseError, ValueError):
                 self.mutation_error()
 

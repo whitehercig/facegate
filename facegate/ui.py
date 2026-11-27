@@ -5,8 +5,7 @@ import sqlite3
 from math import ceil
 from time import monotonic
 
-from Foundation import NSLog
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal, Slot, qInfo
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .macos import Camera, DeviceOwner
 from .profiles import ProfilesDialog, enter_name
 from .session import ENROLLMENT_ACTION_COUNT, LOGIN_ACTION_COUNT, Attempt, Feedback
 from .vision import Vision
@@ -216,10 +214,9 @@ class Window(QMainWindow):
     infer = Signal(int, float, object, bool)
     clear_worker = Signal()
     close_worker = Signal()
-    owner_reply = Signal(bool)
     camera_reply = Signal(bool)
 
-    def __init__(self, store, models):
+    def __init__(self, store, models, camera):
         super().__init__()
         self.setWindowTitle("FaceGate")
         self.setMinimumSize(840, 600)
@@ -228,14 +225,14 @@ class Window(QMainWindow):
         self.store = store
         self.profiles = store.profiles()
         self.enrollment_name = None
-        self.camera = Camera()
-        self.owner = DeviceOwner()
+        self.camera = camera
         self.attempt = None
         self.generation = 0
         self.busy = False
         self.ready = False
         self.starting = False
         self.lease_until = 0
+        self.signed_in_id = None
         self.last_sent = 0
         self._build()
         self.set_idle()
@@ -248,8 +245,9 @@ class Window(QMainWindow):
         self.close_worker.connect(self.worker.close)
         self.worker.loaded.connect(self.models_loaded)
         self.worker.inspected.connect(self.receive)
-        self.owner_reply.connect(self.owner_confirmed, Qt.ConnectionType.QueuedConnection)
         self.camera_reply.connect(self.camera_authorized, Qt.ConnectionType.QueuedConnection)
+        self.camera_start = QTimer(self, interval=20, singleShot=True)
+        self.camera_start.timeout.connect(self.begin_attempt)
         self.thread.start()
         self.timer = QTimer(self, interval=30)
         self.timer.timeout.connect(self.tick)
@@ -335,7 +333,7 @@ class Window(QMainWindow):
         self.manage_button.clicked.connect(self.request_profiles)
         self.manage_button.setMinimumHeight(40)
         info.addWidget(self.manage_button)
-        self.footer = label("Обработка на Mac  ·  Кадры не сохраняются", 12, color="muted")
+        self.footer = label("Локальная обработка  ·  Кадры не сохраняются", 12, color="muted")
         layout.addWidget(self.footer)
 
     def models_loaded(self, error):
@@ -377,9 +375,8 @@ class Window(QMainWindow):
         self.enrollment_name = None
         empty = not self.profiles
         self.stage.setCurrentWidget(self.preview)
-        self.manage_action.setEnabled(self.ready)
-        self.manage_button.setVisible(not empty)
-        self.manage_button.setEnabled(self.ready)
+        self.manage_action.setEnabled(self.ready and empty)
+        self.manage_button.hide()
         self.mode.setText("Регистрация" if empty else "Вход по лицу")
         self.status.setStyleSheet("")
         self.status.setText("НЕТ ПРОФИЛЕЙ" if empty else "ЗАЩИЩЁННЫЙ РАЗДЕЛ ЗАКРЫТ")
@@ -391,7 +388,7 @@ class Window(QMainWindow):
         if not feedback:
             feedback = Feedback(
                 "Настройте доступ" if empty else "Подтвердите личность",
-                "Подтвердите действие через macOS, введите имя и выполните команды перед камерой."
+                "Введите имя и выполните команды перед камерой. Первый профиль сможет управлять доступом."
                 if empty
                 else "Приложение проверит живость и найдёт ваш профиль.",
             )
@@ -405,42 +402,33 @@ class Window(QMainWindow):
             return
         if not self.ready or self.starting or self.attempt:
             return
+        if self.enrollment_name is not None:
+            self.request_camera()
+            return
         if not self.profiles:
             self.request_profiles()
             return
         if self.store.wait_seconds() > 0:
             return
+        self.request_camera()
+
+    def request_camera(self):
         self.starting = True
         self.manage_action.setEnabled(False)
-        self.manage_button.setEnabled(False)
         self.primary.setEnabled(False)
+        self.secondary.hide()
         self.camera.request_permission(self.camera_reply.emit)
 
     def request_profiles(self):
-        if not self.ready or self.starting or self.attempt or self.lease_until:
+        if not self.ready or self.starting or self.attempt or self.enrollment_name is not None:
             return
+        if self.profiles:
+            if self.signed_in_id != self.profiles[0].id or monotonic() >= self.lease_until:
+                return
+            self.lock_access()
         self.starting = True
         self.manage_action.setEnabled(False)
-        self.manage_button.setEnabled(False)
         self.primary.setEnabled(False)
-        self.set_feedback(Feedback("Подтвердите действие", "Используйте системное окно macOS."))
-        reason = (
-            "управлять профилями FaceGate" if self.profiles else "зарегистрировать лицо в FaceGate"
-        )
-        self.owner.authenticate(reason, self.owner_reply.emit)
-
-    @Slot(bool)
-    def owner_confirmed(self, allowed):
-        if not self.starting:
-            return
-        if not allowed:
-            self.starting = False
-            self.set_idle(
-                Feedback(
-                    "Действие отменено", "Для управления профилями требуется подтверждение macOS."
-                )
-            )
-            return
         try:
             if self.profiles:
                 manager = ProfilesDialog(self, self.store)
@@ -456,7 +444,8 @@ class Window(QMainWindow):
             return
         if name:
             self.enrollment_name = name
-            self.camera.request_permission(self.camera_reply.emit)
+            self.mode.setText(f"Регистрация · {name}")
+            self.request_camera()
         else:
             self.starting = False
             self.set_idle()
@@ -467,11 +456,8 @@ class Window(QMainWindow):
             return
         self.starting = False
         if not allowed:
-            self.set_idle(
-                Feedback(
-                    "Нет доступа к камере",
-                    "Разрешите камеру в «Системные настройки → Конфиденциальность и безопасность → Камера».",
-                )
+            self.show_interruption(
+                Feedback("Нет доступа к камере", self.camera.permission_hint, outcome="denied")
             )
             return
         self.preview.activity = True
@@ -486,7 +472,7 @@ class Window(QMainWindow):
         self.secondary.show()
         self.set_feedback(Feedback("Подключаем камеру", "Устройство готовится к проверке."))
         self.starting = True
-        QTimer.singleShot(20, self.begin_attempt)
+        self.camera_start.start()
 
     def begin_attempt(self):
         if not self.starting:
@@ -500,12 +486,12 @@ class Window(QMainWindow):
         except RuntimeError as error:
             self.camera.stop()
             self.preview.clear()
-            self.set_idle(Feedback("Камера недоступна", str(error), outcome="denied"))
+            self.show_interruption(Feedback("Камера недоступна", str(error), outcome="denied"))
             return
         self.attempt = Attempt(
             monotonic(), self.profiles, enrolling=self.enrollment_name is not None
         )
-        NSLog("FaceGate %@ started", "registration" if self.attempt.enrolling else "login")
+        qInfo("FaceGate registration started" if self.attempt.enrolling else "FaceGate login started")
         self.update_steps()
         self.set_feedback(self.attempt.prompt())
 
@@ -519,7 +505,7 @@ class Window(QMainWindow):
                 self.status.setText(f"СЕССИЯ АКТИВНА · {remaining} С")
             return
         if self.attempt is None:
-            if self.ready and not self.starting and self.profiles:
+            if self.ready and not self.starting and self.profiles and self.enrollment_name is None:
                 remaining = ceil(self.store.wait_seconds())
                 message = f"Повторить через {remaining} с" if remaining else "Начать проверку"
                 if self.primary.text() != message:
@@ -532,9 +518,9 @@ class Window(QMainWindow):
             return
         try:
             frame = self.camera.latest()
-        except RuntimeError:
-            logging.exception("Camera failed")
-            self.finish(self.attempt.deny("Поток камеры недоступен. Повторите попытку."))
+        except RuntimeError as error:
+            logging.info("Camera stopped: %s", error)
+            self.finish(self.attempt.deny(str(error)))
             return
         if frame:
             captured, bgr = frame
@@ -560,7 +546,7 @@ class Window(QMainWindow):
             self.update_steps()
             self.set_feedback(feedback)
 
-    def finish(self, result):
+    def finish(self, result, *, cancelled=False):
         enrollment_name = self.enrollment_name
         stage = self.attempt.stage if self.attempt else "camera"
         if stage == "challenge":
@@ -569,7 +555,7 @@ class Window(QMainWindow):
         self.camera.stop()
         self.preview.clear()
         if result.outcome == "denied":
-            NSLog("FaceGate verification stopped at %@. %@", stage, result.detail)
+            qInfo(f"FaceGate verification stopped at {stage}. {result.detail}")
         try:
             if (
                 result.outcome == "verified"
@@ -577,13 +563,13 @@ class Window(QMainWindow):
                 and enrollment_name is None
             ):
                 self.store.clear_failures()
-                NSLog("FaceGate login confirmed")
+                qInfo("FaceGate login confirmed")
                 self.unlock_access(result)
                 return
             if result.outcome == "enrolled" and enrollment_name is not None:
                 self.store.enroll(enrollment_name, result.samples)
                 self.profiles = self.store.profiles()
-                NSLog("FaceGate registration saved")
+                qInfo("FaceGate registration saved")
                 self.set_idle(
                     Feedback("Профиль сохранён", f"«{enrollment_name}» может войти по лицу.")
                 )
@@ -593,7 +579,23 @@ class Window(QMainWindow):
         except (sqlite3.DatabaseError, ValueError):
             self.store_error()
             return
-        self.set_idle(result)
+        if cancelled:
+            self.set_idle(result)
+        else:
+            self.show_interruption(result)
+
+    def show_interruption(self, feedback):
+        if self.enrollment_name is None:
+            self.set_idle(feedback)
+            return
+        self.stage.setCurrentWidget(self.preview)
+        self.mode.setText(f"Регистрация · {self.enrollment_name}")
+        self.primary.setText("Повторить регистрацию")
+        self.primary.setEnabled(self.ready)
+        self.primary.show()
+        self.secondary.show()
+        self.update_steps()
+        self.set_feedback(feedback)
 
     def store_error(self):
         logging.exception("Profile storage failed")
@@ -606,6 +608,7 @@ class Window(QMainWindow):
 
     def unlock_access(self, result):
         self.lease_until = monotonic() + LEASE_SECONDS
+        self.signed_in_id = result.identity.id
         self.stage.setCurrentWidget(self.vault)
         self.mode.setText("Защищённый раздел")
         self.vault_user.setText(f"Вход подтверждён для пользователя «{result.identity.name}».")
@@ -622,17 +625,21 @@ class Window(QMainWindow):
         self.primary.setEnabled(True)
         self.primary.show()
         self.secondary.hide()
-        self.manage_button.hide()
+        manages_profiles = self.signed_in_id == self.profiles[0].id
+        self.manage_action.setEnabled(manages_profiles)
+        self.manage_button.setVisible(manages_profiles)
 
     def lock_access(self):
         self.lease_until = 0
+        self.signed_in_id = None
         self.vault_user.clear()
         self.set_idle()
 
     def cancel(self):
         self.starting = False
+        self.camera_start.stop()
         if self.attempt:
-            self.finish(self.attempt.deny("Проверка отменена."))
+            self.finish(self.attempt.deny("Проверка отменена."), cancelled=True)
         else:
             self.preview.clear()
             self.set_idle()
@@ -642,10 +649,12 @@ class Window(QMainWindow):
             if self.lease_until:
                 self.lock_access()
             elif self.attempt:
-                self.cancel()
+                self.finish(self.attempt.deny("Приложение потеряло фокус. Повторите попытку."))
 
     def closeEvent(self, event):
         self.timer.stop()
+        self.starting = False
+        self.camera_start.stop()
         if self.attempt:
             self.cancel()
         self.camera.stop()

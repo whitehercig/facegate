@@ -42,17 +42,16 @@ def prepare(directory):
     expected = HASHES[path.name]
     if not matched(path, expected):
         print("Загрузка MediaPipe Face Landmarker…", flush=True)
-        with NamedTemporaryFile(dir=directory, delete=False) as temporary:
-            candidate = Path(temporary.name)
-            try:
-                with urlopen(LANDMARK_URL, timeout=30) as remote:
-                    shutil.copyfileobj(remote, temporary)
-                temporary.flush()
-                if not matched(candidate, expected):
-                    raise RuntimeError("Контрольная сумма модели MediaPipe не совпала.")
-                candidate.replace(path)
-            finally:
-                candidate.unlink(missing_ok=True)
+        temporary = NamedTemporaryFile(dir=directory, delete=False)
+        candidate = Path(temporary.name)
+        try:
+            with temporary, urlopen(LANDMARK_URL, timeout=30) as remote:
+                shutil.copyfileobj(remote, temporary)
+            if not matched(candidate, expected):
+                raise RuntimeError("Контрольная сумма модели MediaPipe не совпала.")
+            candidate.replace(path)
+        finally:
+            candidate.unlink(missing_ok=True)
     verify(directory)
 
 

@@ -1,0 +1,2 @@
+models/* -text
+*.bat text eol=crlf

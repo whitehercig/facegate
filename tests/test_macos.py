@@ -1,27 +1,15 @@
 """Regression tests for void macOS callbacks connected to Qt permission signals."""
 
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from facegate import macos
+if sys.platform == "darwin":
+    from facegate import macos
 
 
+@unittest.skipUnless(sys.platform == "darwin", "AVFoundation is specific to macOS")
 class MacOSPermissionTests(unittest.TestCase):
-    def test_touch_id_completion_does_not_forward_qt_signal_return_value(self):
-        context = Mock()
-        context.alloc.return_value.init.return_value = context
-        context.canEvaluatePolicy_error_.return_value = (True, None)
-        reply = Mock(return_value=True)
-
-        with patch.object(macos.la, "LAContext", context):
-            macos.DeviceOwner().authenticate("Регистрация", reply)
-
-        complete = context.evaluatePolicy_localizedReason_reply_.call_args.args[2]
-        for allowed in (True, False):
-            with self.subTest(allowed=allowed):
-                self.assertIsNone(complete(allowed, None))
-                reply.assert_called_with(allowed)
-
     def test_camera_permission_completion_does_not_forward_qt_signal_return_value(self):
         device = Mock()
         device.authorizationStatusForMediaType_.return_value = (

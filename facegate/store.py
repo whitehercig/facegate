@@ -1,6 +1,6 @@
 """Local profiles and restart-safe rate limiting."""
 
-import fcntl
+import errno
 import os
 import sqlite3
 import time
@@ -12,6 +12,17 @@ import numpy as np
 
 PROFILE_SHAPE = (10, 128)
 MAX_NAME_LENGTH = 40
+
+
+def lock_instance(handle):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,13 +57,23 @@ class ProfileStore:
             os.open(directory / "instance.lock", os.O_CREAT | os.O_RDWR, 0o600), "r+"
         )
         try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            lock_instance(self.lock)
+        except OSError as error:
             self.lock.close()
-            raise RuntimeError("FaceGate уже открыт.")
-        self.database = sqlite3.connect(directory / "profile.sqlite3")
-        self.database.execute("PRAGMA secure_delete = ON")
-        self.migrate()
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise RuntimeError("FaceGate уже открыт.") from error
+            raise
+        try:
+            self.database = sqlite3.connect(directory / "profile.sqlite3")
+            try:
+                self.database.execute("PRAGMA secure_delete = ON")
+                self.migrate()
+            except Exception:
+                self.database.close()
+                raise
+        except Exception:
+            self.lock.close()
+            raise
 
     def migrate(self):
         with self.database:

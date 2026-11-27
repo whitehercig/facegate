@@ -1,4 +1,4 @@
-"""macOS device authentication and a camera source restricted to built-in hardware."""
+"""AVFoundation camera capture restricted to the built-in Mac camera."""
 
 import logging
 from threading import Lock
@@ -7,7 +7,6 @@ from time import monotonic
 import AVFoundation as av
 import CoreMedia
 import libdispatch as dispatch
-import LocalAuthentication as la
 import numpy as np
 import objc
 import Quartz
@@ -60,6 +59,10 @@ class _VideoDelegate(
 
 
 class Camera:
+    permission_hint = (
+        "Разрешите камеру в «Системные настройки → Конфиденциальность и безопасность → Камера»."
+    )
+
     def __init__(self):
         self.session = None
         self.delegate = None
@@ -138,21 +141,3 @@ class Camera:
             self.session.stopRunning()
             self.output.setSampleBufferDelegate_queue_(None, None)
             self.session = self.output = self.delegate = self.queue = None
-
-
-class DeviceOwner:
-    def __init__(self):
-        self.context = None
-
-    def authenticate(self, reason, reply):
-        self.context = la.LAContext.alloc().init()
-        policy = la.LAPolicyDeviceOwnerAuthentication
-        available, _error = self.context.canEvaluatePolicy_error_(policy, None)
-        if not available:
-            reply(False)
-            return
-
-        def completed(allowed, _error):
-            _notify_permission(reply, allowed)
-
-        self.context.evaluatePolicy_localizedReason_reply_(policy, reason, completed)
